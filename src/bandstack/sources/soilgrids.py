@@ -22,7 +22,6 @@ from __future__ import annotations
 import json
 import math
 import urllib.request
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +30,7 @@ from rasterio.crs import CRS
 from rasterio.warp import Resampling, transform, transform_bounds
 from rasterio.windows import Window
 
+from bandstack import alignedsource
 from bandstack.align import warp_band
 from bandstack.grid import GridSpec
 from bandstack.rawstore import (
@@ -214,6 +214,26 @@ def fetch_raw(grid: GridSpec, *, force: bool = False) -> list[str]:
     )
 
 
+def _derive_bands(
+    grid: GridSpec, raw_dir: Path, resampling: Resampling
+) -> list[alignedsource.Band]:
+    """Warp every raw layer onto ``grid``: one (name, unit, decoded array)
+    band per layer, decoded physical units, Study Area mask applied."""
+    return [
+        (
+            layer,
+            UNITS[layer.split("_", 1)[0]][1],
+            warp_band(
+                raw_dir / f"{layer}.tif",
+                grid,
+                resampling=resampling,
+                decode_factor=decode_factor(layer),
+            ),
+        )
+        for layer in LAYERS
+    ]
+
+
 def align(
     grid: GridSpec,
     *,
@@ -229,48 +249,8 @@ def align(
     """
     raw_dir = raw_dir if raw_dir is not None else RAW_DIR
     out_dir = out_dir if out_dir is not None else ALIGNED_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / ALIGNED_NAME
-    mask = grid.mask()
-    stats: list[dict] = []
-    with rasterio.open(
-        out_path,
-        "w",
-        driver="GTiff",
-        height=grid.height,
-        width=grid.width,
-        count=len(LAYERS),
-        dtype="float32",
-        crs=grid.crs,
-        transform=grid.transform,
-        nodata=np.nan,
-        compress="deflate",
-        predictor=3,
-        bigtiff="if_safer",
-    ) as dst:
-        for i, layer in enumerate(LAYERS, start=1):
-            arr = warp_band(
-                raw_dir / f"{layer}.tif",
-                grid,
-                resampling=resampling,
-                decode_factor=decode_factor(layer),
-                mask=mask,
-            )
-            dst.write(arr, i)
-            dst.set_band_description(i, layer)
-            inside = mask & np.isfinite(arr)
-            valid = arr[inside]
-            stats.append(
-                {
-                    "layer": layer,
-                    "unit": UNITS[layer.split("_", 1)[0]][1],
-                    "valid_inside": int(valid.size),
-                    "nan_inside_frac": float(1.0 - valid.size / mask.sum()),
-                    "min": float(valid.min()),
-                    "max": float(valid.max()),
-                }
-            )
-    print(f"aligned stack written: {out_path} ({len(LAYERS)} bands)")
+    stats = alignedsource.write_stack(grid, _derive_bands(grid, raw_dir, resampling), out_path)
     return out_path, stats
 
 
@@ -305,22 +285,6 @@ def verify_aligned(
     """Run the post-align checks; returns a list of {name, ok, detail}."""
     raw_dir = raw_dir if raw_dir is not None else RAW_DIR
     checks: list[dict] = []
-
-    with rasterio.open(path) as ds:
-        fingerprint_ok = (
-            ds.crs == grid.crs
-            and ds.transform == grid.transform
-            and ds.width == grid.width
-            and ds.height == grid.height
-            and list(ds.descriptions) == LAYERS
-        )
-    checks.append(
-        {
-            "name": "grid fingerprint",
-            "ok": bool(fingerprint_ok),
-            "detail": "CRS/transform/shape/band names",
-        }
-    )
 
     ph_idx = LAYERS.index("phh2o_0-5cm_mean")
     mask = grid.mask()
@@ -378,10 +342,7 @@ def verify_aligned(
     # City pH: compare the aligned value of the cell containing each city
     # against a manual bilinear of the raw store at that cell centre's IGH
     # position — an apples-to-apples test of the whole warp chain.
-    lons = [lon for lon, _ in CITIES.values()]
-    lats = [lat for _, lat in CITIES.values()]
-    xs_t, ys_t = transform("EPSG:4326", grid.crs, lons, lats)
-    rows, cols = rasterio.transform.rowcol(grid.transform, list(xs_t), list(ys_t))
+    rows, cols = grid.rowcol_for(CITIES)
     city_lines = []
     city_ok = True
     for (city, _), r, c in zip(CITIES.items(), rows, cols, strict=True):
@@ -447,23 +408,6 @@ def verify_aligned(
     return checks
 
 
-def _grid_fingerprint(grid: GridSpec) -> dict:
-    """The target grid as recorded in the Aligned Source Provenance Record."""
-    return {
-        "crs": grid.crs.to_string(),
-        "transform": [
-            grid.transform.a,
-            grid.transform.b,
-            grid.transform.c,
-            grid.transform.d,
-            grid.transform.e,
-            grid.transform.f,
-        ],
-        "width": grid.width,
-        "height": grid.height,
-    }
-
-
 def ensure_aligned(
     grid: GridSpec,
     *,
@@ -473,34 +417,23 @@ def ensure_aligned(
     """Align, verify, and record the SoilGrids Aligned Source in one call.
 
     Warps the raw store onto ``grid`` (``align``), prints the per-band
-    summary, runs the post-align checks (``verify_aligned``), and writes the
-    Aligned Source Provenance Record beside the stack — the Record is owned
-    by the code that aligns. Returns the checks; the caller decides what to
-    do with failures.
+    summary, runs the post-align checks (``verify_aligned`` plus the
+    module-owned grid-fingerprint and band-validity checks), and writes
+    the Aligned Source Provenance Record beside the stack — the Record is
+    owned by the code that aligns. Returns the checks; the caller decides
+    what to do with failures.
     """
-    path, stats = align(grid, raw_dir=raw_dir, out_dir=out_dir)
-
-    print("\nper-band summary (inside Study Area mask):")
-    for s in stats:
-        print(
-            f"  {s['layer']:26s} valid {1 - s['nan_inside_frac']:6.1%} "
-            f"[{s['min']:8.2f}, {s['max']:8.2f}] {s['unit']}"
-        )
-
-    checks = verify_aligned(path, stats, grid, raw_dir=raw_dir)
-
-    sidecar = {
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "grid": _grid_fingerprint(grid),
-        "source": "SoilGrids 2.0 (ISRIC) via data/raw/soilgrids (see raw _metadata.json)",
-        "resampling": "bilinear (one warp per layer, native IGH -> target grid)",
-        "encoding": "float32, decoded physical units, NaN nodata",
-        "mask": "Study Area (GISCO NUTS 2021 BE2), all_touched=True, applied at align",
-        "bands": stats,
-        "verification": checks,
-    }
-    sidecar_path = path.parent / "_metadata.json"
-    with open(sidecar_path, "w") as f:
-        json.dump(sidecar, f, indent=2)
-    print(f"\nsidecar written: {sidecar_path}")
-    return checks
+    raw_dir = raw_dir if raw_dir is not None else RAW_DIR
+    out_dir = out_dir if out_dir is not None else ALIGNED_DIR
+    return alignedsource.ensure(
+        grid,
+        out_path=out_dir / ALIGNED_NAME,
+        derive=lambda: _derive_bands(grid, raw_dir, Resampling.bilinear),
+        checks=lambda path, stats: verify_aligned(path, stats, grid, raw_dir=raw_dir),
+        record={
+            "source": "SoilGrids 2.0 (ISRIC) via data/raw/soilgrids (see raw _metadata.json)",
+            "resampling": "bilinear (one warp per layer, native IGH -> target grid)",
+            "encoding": "float32, decoded physical units, NaN nodata",
+            "mask": "Study Area (GISCO NUTS 2021 BE2), all_touched=True, applied at align",
+        },
+    )

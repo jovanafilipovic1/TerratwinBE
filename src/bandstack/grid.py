@@ -14,7 +14,7 @@ Rules implemented here (target-grid decision, 2026-10):
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -23,7 +23,8 @@ import geopandas as gpd
 import numpy as np
 from rasterio.crs import CRS
 from rasterio.features import rasterize
-from rasterio.transform import Affine
+from rasterio.transform import Affine, rowcol
+from rasterio.warp import transform
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]  # Two directories up from this file
 STUDY_AREA_GEOJSON = _REPO_ROOT / "data" / "raw" / "gisco" / "be2_flemish_region_4326.geojson"
@@ -113,6 +114,15 @@ class GridSpec:
         if self.height * self.res != finer.height * finer.res:
             raise ValueError("grids do not span the same height")
         return f
+
+    def rowcol_for(self, anchors: Mapping[str, Sequence[float]]) -> tuple[list[int], list[int]]:
+        """(rows, cols) of the cell containing each anchor point, in dict
+        order. ``anchors`` maps a label to a (lon, lat) pair."""
+        lons = [lon for lon, _ in anchors.values()]
+        lats = [lat for _, lat in anchors.values()]
+        xs, ys = transform("EPSG:4326", self.crs, lons, lats)
+        rows, cols = rowcol(self.transform, list(xs), list(ys))
+        return list(rows), list(cols)
 
     def mask(self, geometry: Path | str | None = None, all_touched: bool = True) -> np.ndarray:
         """Boolean Study Area mask on this grid (read-only, cached)."""

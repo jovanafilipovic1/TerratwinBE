@@ -41,16 +41,15 @@ import tempfile
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
-from rasterio.warp import transform
 from scipy import ndimage as ndi
 from scipy.special import xlogy
 
+from bandstack import alignedsource
 from bandstack.grid import GridSpec, from_preset
 from bandstack.rawstore import ensure, window_outward
 
@@ -540,6 +539,28 @@ def _unit(name: str) -> str:
     return "0-1"
 
 
+def _derive_bands(grid: GridSpec, master: GridSpec, raw_dir: Path) -> list[alignedsource.Band]:
+    """Derive every Linda band on ``grid`` from the raw store: (name, unit,
+    array) — the ten fractions, seven distances, four context bands and
+    Shannon, in canonical order."""
+    f = grid.aggregation_factor(master)
+    arr = _load_master(master, raw_dir)
+    counts = _group_counts(grid, master, arr)
+    frac = _fractions(counts, f)
+
+    bands: list[alignedsource.Band] = [
+        (name, _unit(name), group_frac)
+        for name, group_frac in zip(FRACTION_GROUPS, frac, strict=True)
+    ]
+    for name, codes in DISTANCE_GROUPS.items():
+        bands.append((name, _unit(name), _distance_band(grid, master, arr, codes)))
+    for name, src, half in CONTEXT_BANDS:
+        source_frac = frac[list(FRACTION_GROUPS).index(src)]
+        bands.append((name, _unit(name), _context_band(source_frac, half)))
+    bands.append((SHANNON_BAND, _unit(SHANNON_BAND), _shannon(frac)))
+    return bands
+
+
 def align(
     grid: GridSpec,
     *,
@@ -560,54 +581,8 @@ def align(
     master = from_preset("lambert72", res=10) if master is None else master
     raw_dir = raw_dir if raw_dir is not None else RAW_DIR
     out_dir = out_dir if out_dir is not None else ALIGNED_DIR
-    f = grid.aggregation_factor(master)
-    arr = _load_master(master, raw_dir)
-    counts = _group_counts(grid, master, arr)
-    frac = _fractions(counts, f)
-
-    bands: list[tuple[str, np.ndarray]] = list(zip(FRACTION_GROUPS, frac, strict=True))
-    for name, codes in DISTANCE_GROUPS.items():
-        bands.append((name, _distance_band(grid, master, arr, codes)))
-    for name, src, half in CONTEXT_BANDS:
-        bands.append((name, _context_band(frac[list(FRACTION_GROUPS).index(src)], half)))
-    bands.append((SHANNON_BAND, _shannon(frac)))
-
-    out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / ALIGNED_NAME
-    mask = grid.mask()
-    stats: list[dict] = []
-    with rasterio.open(
-        out_path,
-        "w",
-        driver="GTiff",
-        height=grid.height,
-        width=grid.width,
-        count=len(BANDS),
-        dtype="float32",
-        crs=grid.crs,
-        transform=grid.transform,
-        nodata=np.nan,
-        compress="deflate",
-        predictor=3,
-        bigtiff="if_safer",
-    ) as dst:
-        for i, (name, band) in enumerate(bands, start=1):
-            out = np.array(band, dtype=np.float32)
-            out[~mask] = np.nan
-            dst.write(out, i)
-            dst.set_band_description(i, name)
-            valid = out[mask & np.isfinite(out)]
-            stats.append(
-                {
-                    "layer": name,
-                    "unit": _unit(name),
-                    "valid_inside": int(valid.size),
-                    "nan_inside_frac": float(1.0 - valid.size / mask.sum()),
-                    "min": float(valid.min()) if valid.size else None,
-                    "max": float(valid.max()) if valid.size else None,
-                }
-            )
-    print(f"aligned stack written: {out_path} ({len(BANDS)} bands)")
+    stats = alignedsource.write_stack(grid, _derive_bands(grid, master, raw_dir), out_path)
     return out_path, stats
 
 
@@ -647,28 +622,11 @@ def verify_aligned(
     f = grid.aggregation_factor(master)
     checks: list[dict] = []
 
-    with rasterio.open(path) as ds:
-        fingerprint_ok = (
-            ds.crs == grid.crs
-            and ds.transform == grid.transform
-            and ds.width == grid.width
-            and ds.height == grid.height
-            and list(ds.descriptions) == BANDS
-        )
-        idx = {d: i + 1 for i, d in enumerate(ds.descriptions)}
-    checks.append(
-        {
-            "name": "grid fingerprint",
-            "ok": bool(fingerprint_ok),
-            "detail": "CRS/transform/shape/band names",
-        }
-    )
-
     mask = grid.mask()
     with rasterio.open(path) as ds:
+        idx = {d: i + 1 for i, d in enumerate(ds.descriptions)}
         frac = np.stack([ds.read(idx[name]) for name in FRACTION_GROUPS])
         dist = {name: ds.read(idx[name]) for name in DISTANCE_GROUPS}
-
     finite = np.isfinite(frac).all(axis=0)
     worst = float(np.abs(frac.sum(axis=0)[finite] - 1.0).max()) if finite.any() else 0.0
     checks.append(
@@ -684,10 +642,7 @@ def verify_aligned(
     )
 
     anchor_map = CITIES if anchors is None else anchors
-    lons = [lon for lon, _ in anchor_map.values()]
-    lats = [lat for _, lat in anchor_map.values()]
-    xs, ys = transform("EPSG:4326", grid.crs, lons, lats)
-    rows, cols = rasterio.transform.rowcol(grid.transform, list(xs), list(ys))
+    rows, cols = grid.rowcol_for(anchor_map)
     lines: list[str] = []
     spot_ok = True
     with rasterio.open(raw_dir / f"{LAYER}.tif") as src:
@@ -767,23 +722,6 @@ def verify_aligned(
     return checks
 
 
-def _grid_fingerprint(grid: GridSpec) -> dict:
-    """The target grid as recorded in the Aligned Source Provenance Record."""
-    return {
-        "crs": grid.crs.to_string(),
-        "transform": [
-            grid.transform.a,
-            grid.transform.b,
-            grid.transform.c,
-            grid.transform.d,
-            grid.transform.e,
-            grid.transform.f,
-        ],
-        "width": grid.width,
-        "height": grid.height,
-    }
-
-
 def _raw_vintage(raw_dir: Path) -> str | None:
     """The sha256 vintage recorded by the last verified raw fetch."""
     try:
@@ -804,64 +742,56 @@ def ensure_aligned(
     """Align, verify, and record the Linda Aligned Source in one call.
 
     Derives the 22 Predictor bands from the raw store (``align``), prints
-    the per-band summary, runs the post-align checks (``verify_aligned``),
-    and writes the Provenance Record sidecar beside the stack — the Record
+    the per-band summary, runs the post-align checks (``verify_aligned``
+    plus the module-owned grid-fingerprint and band-validity checks), and
+    writes the Provenance Record sidecar beside the stack — the Record
     is owned by the code that aligns. ``anchors`` overrides the recount
     spot locations (lon/lat). Returns the checks; the caller decides what
     to do with failures.
     """
-    path, stats = align(grid, master=master, raw_dir=raw_dir, out_dir=out_dir)
+    master = from_preset("lambert72", res=10) if master is None else master
+    raw_dir = raw_dir if raw_dir is not None else RAW_DIR
+    out_dir = out_dir if out_dir is not None else ALIGNED_DIR
 
-    print("\nper-band summary (inside Study Area mask):")
-    for s in stats:
-        lo = "-" if s["min"] is None else f"{s['min']:8.2f}"
-        hi = "-" if s["max"] is None else f"{s['max']:8.2f}"
-        print(f"  {s['layer']:18s} valid {1 - s['nan_inside_frac']:6.1%} [{lo}, {hi}] {s['unit']}")
-
-    checks = verify_aligned(path, grid, master=master, raw_dir=raw_dir, anchors=anchors)
-    master_g = from_preset("lambert72", res=10) if master is None else master
-    raw_dir_g = raw_dir if raw_dir is not None else RAW_DIR
-
-    sidecar = {
-        "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        "grid": _grid_fingerprint(grid),
-        "master_grid": {
-            **_grid_fingerprint(master_g),
-            "aggregation_factor": grid.aggregation_factor(master_g),
-        },
-        "source": (
-            f"Landgebruik Vlaanderen toestand {STATE_YEAR} v3 (Departement Omgeving, "
-            f"MercatorNet) via data/raw/linda; raw sha256 {_raw_vintage(raw_dir_g)}"
+    return alignedsource.ensure(
+        grid,
+        out_path=out_dir / ALIGNED_NAME,
+        derive=lambda: _derive_bands(grid, master, raw_dir),
+        checks=lambda path, stats: verify_aligned(
+            path, grid, master=master, raw_dir=raw_dir, anchors=anchors
         ),
-        "derivation": (
-            "no warp — the raw store sits on the master grid's lattice, so the fold is an "
-            "exact integer aggregation; fractions = per-group 10 m subcell counts "
-            "renormalized over classified subcells (cells under 50% classified are NaN); "
-            "distances = Euclidean distance transform on the 10 m master grid, block means, "
-            "metres; context = boxcar mean of the 200 m fractions (11x11 for 1 km, 21x21 "
-            "for 2 km), renormalized over cells with fractions; shannon = -sum p ln p over "
-            "the 9 terrestrial group shares"
-        ),
-        "resampling": "none — Linda is never resampled",
-        "encoding": "float32, NaN nodata",
-        "mask": (
-            "Study Area (GISCO NUTS 2021 BE2), all_touched=True, applied at align; "
-            "distance targets and context windows use every cell Linda covers"
-        ),
-        "domain_mask": {
-            "rule": "frac_sealed + frac_water >= threshold -> out of the modelling domain",
-            "threshold": 0.9,
-            "note": (
-                "explicit Catalog decision (data/README.md); not persisted — apply "
-                "bandstack.sources.linda.sealed_water_mask to the fraction bands; "
-                "re-evaluate once the DNA sample inventory arrives"
+        record={
+            "source": (
+                f"Landgebruik Vlaanderen toestand {STATE_YEAR} v3 (Departement Omgeving, "
+                f"MercatorNet) via data/raw/linda; raw sha256 {_raw_vintage(raw_dir)}"
             ),
+            "master_grid": {
+                **alignedsource.grid_fingerprint(master),
+                "aggregation_factor": grid.aggregation_factor(master),
+            },
+            "derivation": (
+                "no warp — the raw store sits on the master grid's lattice, so the fold is an "
+                "exact integer aggregation; fractions = per-group 10 m subcell counts "
+                "renormalized over classified subcells (cells under 50% classified are NaN); "
+                "distances = Euclidean distance transform on the 10 m master grid, block means, "
+                "metres; context = boxcar mean of the 200 m fractions (11x11 for 1 km, 21x21 "
+                "for 2 km), renormalized over cells with fractions; shannon = -sum p ln p over "
+                "the 9 terrestrial group shares"
+            ),
+            "resampling": "none — Linda is never resampled",
+            "encoding": "float32, NaN nodata",
+            "mask": (
+                "Study Area (GISCO NUTS 2021 BE2), all_touched=True, applied at align; "
+                "distance targets and context windows use every cell Linda covers"
+            ),
+            "domain_mask": {
+                "rule": "frac_sealed + frac_water >= threshold -> out of the modelling domain",
+                "threshold": 0.9,
+                "note": (
+                    "explicit Catalog decision (data/README.md); not persisted — apply "
+                    "bandstack.sources.linda.sealed_water_mask to the fraction bands; "
+                    "re-evaluate once the DNA sample inventory arrives"
+                ),
+            },
         },
-        "bands": stats,
-        "verification": checks,
-    }
-    sidecar_path = path.parent / "_metadata.json"
-    with open(sidecar_path, "w") as f:
-        json.dump(sidecar, f, indent=2)
-    print(f"\nsidecar written: {sidecar_path}")
-    return checks
+    )

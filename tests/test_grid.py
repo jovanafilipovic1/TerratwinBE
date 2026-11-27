@@ -144,3 +144,19 @@ def test_unknown_preset_raises():
     """An unknown preset name raises ValueError here, not None later."""
     with pytest.raises(ValueError, match="preset"):
         from_preset("mercat")
+
+
+def test_rowcol_for_maps_lonlat_to_the_containing_cell():
+    """A lon/lat anchor lands in the cell containing its Lambert 72
+    position: cell edges, not centres (floor semantics)."""
+    from rasterio.warp import transform
+
+    grid = GridSpec(
+        crs=CRS.from_epsg(31370),
+        transform=Affine(40.0, 0.0, 174000.0, 0.0, -40.0, 173500.0),
+        width=15,
+        height=10,
+    )
+    lons, lats = transform("EPSG:31370", "EPSG:4326", [174060.0], [173480.0])
+    rows, cols = grid.rowcol_for({"anchor": (lons[0], lats[0])})
+    assert (rows[0], cols[0]) == (0, 1)
