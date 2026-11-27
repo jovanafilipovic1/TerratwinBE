@@ -32,7 +32,7 @@ from rasterio.windows import Window
 
 from bandstack import alignedsource
 from bandstack.align import warp_band
-from bandstack.grid import GridSpec
+from bandstack.grid import ANCHORS, GridSpec
 from bandstack.rawstore import (
     REF_TOL,
     ensure,
@@ -52,7 +52,6 @@ RAW_DIR = REPO_ROOT / "data" / "raw" / "soilgrids"
 ALIGNED_DIR = REPO_ROOT / "data" / "aligned" / "soilgrids"
 ALIGNED_NAME = "soilgrids_lambert72_200m.tif"
 
-# DEPTHS = ["0-5", "5-15", "15-30", "30-60", "60-100", "100-200"]
 DEPTHS = ["0-5", "5-15", "15-30"]
 PROPERTIES = ["bdod", "cec", "cfvo", "clay", "nitrogen", "ocd", "phh2o", "sand", "silt", "soc"]
 LAYERS = [f"{p}_{d}cm_mean" for p in PROPERTIES for d in DEPTHS] + ["ocs_0-30cm_mean"]
@@ -85,15 +84,9 @@ PLAUSIBLE: dict[str, tuple[float, float]] = {
     "soc": (0.0, 300.0),
 }
 
-# Approximate city center coordinates
-CITIES: dict[str, tuple[float, float]] = {
-    "Brussels": (4.35, 50.85),
-    "Leuven": (4.70, 50.88),
-    "Ghent": (3.72, 51.05),
-    "Antwerp": (4.40, 51.22),
-    "Bruges": (3.22, 51.21),
-    "Hasselt": (5.34, 50.93),
-}
+# City spot-check anchors: the shared in-Study-Area cities plus Brussels
+# (outside the Study Area — its aligned cell must be NaN).
+CITIES: dict[str, tuple[float, float]] = {**ANCHORS, "Brussels": (4.35, 50.85)}
 
 # Verification tolerances (align-time checks): city spot check vs raw
 # interpolation, and the texture-closure median gate.
@@ -170,15 +163,6 @@ def fetch_raw(grid: GridSpec, *, force: bool = False) -> list[str]:
                 compress="deflate",
             )
         return arr, profile
-
-    with rasterio.Env(**GDAL_ENV):
-        with rasterio.open(vrt_url(LAYERS[0])) as first:
-            win = window_outward(first.transform, req)  # which pixels cover our rectangle?
-        print(
-            f"raw window ≈{int(win.width)}×{int(win.height)} px "
-            f"(≈{win.width * RES_M / 1000:.0f}×{win.height * RES_M / 1000:.0f} km, "
-            f"unmasked rectangle, per-layer windows on each VRT's own grid)"
-        )
 
     return ensure(
         layers=LAYERS,

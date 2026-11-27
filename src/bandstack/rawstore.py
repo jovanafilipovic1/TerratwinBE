@@ -162,19 +162,6 @@ def raw_reference_fractions(raw_dir: Path) -> dict[str, float]:
     return {rec["name"]: rec["valid_frac_inside"] for rec in meta.get("layers", [])}
 
 
-def next_fetched_at(
-    layer: str,
-    written: set[str],
-    previous: dict[str, dict],
-    run_at: str,
-) -> str | None:
-    """Per-layer fetch timestamp: now if (re)written this run; the previous
-    record's value if the file was kept; None if kept with no known history."""
-    if layer in written:
-        return run_at
-    return previous.get(layer, {}).get("fetched_at")
-
-
 def _load_previous_records(raw_dir: Path) -> tuple[dict[str, dict], str | None]:
     """Per-layer records and distribution file date from the existing raw
     Provenance Record, if there is one ({} if absent or unreadable)."""
@@ -327,7 +314,11 @@ def ensure(
         "layers": [
             {
                 "name": layer,
-                "fetched_at": next_fetched_at(layer, set(written), previous, run_at),
+                # per-layer fetch timestamp: now if (re)written this run;
+                # the previous record's value if the file was kept
+                "fetched_at": (
+                    run_at if layer in written else previous.get(layer, {}).get("fetched_at")
+                ),
                 **layer_fractions[layer],
             }
             for layer in layers

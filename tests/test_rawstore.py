@@ -112,15 +112,6 @@ def test_reference_fraction_violations_flags_drift_beyond_tolerance():
     ]
 
 
-def test_next_fetched_at_written_now_kept_previous_unknown_none():
-    """Per-layer timestamps stay truthful across idempotent runs: now if
-    (re)written, inherited if the file was kept, None if kept with no history."""
-    previous = {"kept": {"fetched_at": "2026-10-26T00:00:00+00:00"}}
-    assert rs.next_fetched_at("written", {"written"}, previous, "now") == "now"
-    assert rs.next_fetched_at("kept", {"written"}, previous, "now") == "2026-10-26T00:00:00+00:00"
-    assert rs.next_fetched_at("unknown", {"written"}, previous, "now") is None
-
-
 def test_raw_reference_fractions_reads_the_sidecar(tmp_path):
     """The raw Provenance Record's per-layer valid_frac_inside entries parse
     into the reference dict the fraction gate compares against."""

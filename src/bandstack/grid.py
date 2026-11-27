@@ -32,6 +32,17 @@ BUFFER_M = 1000.0
 LAMBERT72 = CRS.from_epsg(31370)
 ETRS89_LAEA = CRS.from_epsg(3035)
 
+# In-Study-Area city anchors (lon/lat) for verification spot checks —
+# Brussels is outside the Study Area, so a Source needing an outside
+# anchor (e.g. SoilGrids' expected-NaN Brussels check) adds it locally.
+ANCHORS: dict[str, tuple[float, float]] = {
+    "Leuven": (4.70, 50.88),
+    "Ghent": (3.72, 51.05),
+    "Antwerp": (4.40, 51.22),
+    "Bruges": (3.22, 51.21),
+    "Hasselt": (5.34, 50.93),
+}
+
 
 @dataclass(frozen=True)
 class GridSpec:

@@ -50,7 +50,7 @@ from scipy import ndimage as ndi
 from scipy.special import xlogy
 
 from bandstack import alignedsource
-from bandstack.grid import GridSpec, from_preset
+from bandstack.grid import ANCHORS, GridSpec, from_preset
 from bandstack.rawstore import ensure, window_outward
 
 STATE_YEAR = 2025
@@ -161,16 +161,6 @@ _SEALED = list(FRACTION_GROUPS).index("frac_sealed")
 _LUT = np.zeros(max(CLASSES) + 1, dtype=np.uint8)
 for _g, _codes in enumerate(FRACTION_GROUPS.values()):
     _LUT[list(_codes)] = _g
-
-# In-Study-Area anchors for the align-time fraction recount (Brussels is
-# outside the Study Area).
-CITIES: dict[str, tuple[float, float]] = {
-    "Leuven": (4.70, 50.88),
-    "Ghent": (3.72, 51.05),
-    "Antwerp": (4.40, 51.22),
-    "Bruges": (3.22, 51.21),
-    "Hasselt": (5.34, 50.93),
-}
 
 
 def required_bounds(
@@ -326,14 +316,6 @@ def fetch_raw(
                 f"{layer}: unexpected class codes {sorted(unknown)} (legend: 1–{max(CLASSES)})"
             )
         return arr, profile
-
-    with rasterio.open(_cached_download()[0]) as src:
-        win = window_outward(src.transform, req)
-        print(
-            f"raw window ≈{int(win.width)}×{int(win.height)} px of the published "
-            f"{src.width}×{src.height} (whole published raster; padded window clamped "
-            "to what the source publishes)"
-        )
 
     return ensure(
         layers=[LAYER],
@@ -641,7 +623,7 @@ def verify_aligned(
         }
     )
 
-    anchor_map = CITIES if anchors is None else anchors
+    anchor_map = ANCHORS if anchors is None else anchors
     rows, cols = grid.rowcol_for(anchor_map)
     lines: list[str] = []
     spot_ok = True
