@@ -6,12 +6,14 @@ files ship alongside it:
 - `be2_flemish_region_4326.geojson` — the Study Area geometry
 - `soilgrids_lambert72_200m.tif` — SoilGrids soil properties for the Study
   Area on the project's common grid
+- `linda_lambert72_200m.tif` — land-use-derived Predictors (fractions,
+  distances, landscape context, Shannon heterogeneity) on the same grid
 
 Each source (SoilGrids, Linda, LUCAS, climate, ...) is fetched into a raw
 store on its native grid, then warped onto one common 200 m Belgian Lambert 72
-grid masked to the Study Area. The published GeoTIFF holds the 31 SoilGrids
-layers of that aligned product; further sources will be merged into the full
-bandstack later (see [Planned sources](#planned-sources-not-yet-fetched)).
+grid masked to the Study Area. The published GeoTIFFs hold the 31 SoilGrids
+layers and the 22 Linda-derived bands of the two aligned products; the merged
+bandstack comes later (see [Planned sources](#planned-sources-not-yet-fetched)).
 
 ## The published GeoTIFF
 
@@ -138,6 +140,49 @@ every fetch.
 phase-1 scope; earlier state years (2013–2022) are not fetched. Distance
 and fraction predictors will be derived from this one state; a multi-year
 land-use history is a possible later extension.
+
+### Aligned product — Linda-derived Predictors
+
+`data/aligned/linda/linda_lambert72_200m.tif` — 22 bands derived from the
+raw store by **exact 20:1 integer aggregation** (Linda is never resampled):
+float32, NaN nodata, Study Area mask applied, band names as GDAL band
+descriptions. Run inventory and per-band statistics live in the
+`_metadata.json` sidecar.
+
+| Band family | Meaning |
+|---|---|
+| `frac_*` (10) | share of a cell's classified area per land-use group (forest, crop, agri_grass, shrub, bare_dune, marsh, other_grass, recreation, sealed, water); renormalized over classified subcells, so the ten bands sum to 1 wherever finite; NaN where < 50% of the cell is classified |
+| `dist_*` (7) | expected distance in metres to the nearest forest / water / marsh / transport-corridor / urban / industry-or-quarry / airport cell — the 10 m distance transform, block-meaned onto 200 m |
+| `frac_forest_1km/2km`, `frac_sealed_1km`, `frac_water_1km` | share of forest / sealed / water in the surrounding 1 km (11×11) or 2 km (21×21) window, renormalized over covered cells |
+| `shannon` | Shannon heterogeneity −Σpᵢ ln pᵢ over the 9 terrestrial group shares (water excluded) |
+
+**Decision — grouping**: the 19 classes partition into the ten fraction
+groups; "other unbuilt land" (class 9, 385 km²) folds into sealed — per the
+legend it is urban fabric (parking, market squares, dikes), and leaving it
+out would break the sum-to-1 and the domain mask. Sealed is a **land-use
+proxy, not imperviousness**: classes 1–8 map whole parcels (gardens
+included). Water on built parcels (garden ponds, park lakes) is not class
+17. Distance bands group stressors by spatial decay scale; distances are
+distance-to-*land-use*, never distance-to-contamination. Class 9 also
+contains rural dikes, so `dist_urban` leaks mild urban proximity into
+remote polder cells.
+
+**Decision — modelling-domain mask**: cells with `frac_sealed +
+frac_water ≥ 0.9` are removed from the modelling domain
+(`bandstack.sources.linda.sealed_water_mask`, default threshold **0.9**).
+The threshold is an explicit decision to **re-evaluate once the DNA sample
+inventory arrives** (report: N cells removed); changing it re-applies the
+function to the aligned bands — no re-fetch, no re-derive.
+
+**Decision — majority class**: deliberately *not* a band;
+`linda.majority_class()` is a notebook visualization/stratification aid
+(most abundant class, no share threshold, ties → lower code).
+
+Caveats: distances near the Flemish-Region border are overestimates (no
+land-use knowledge beyond Linda's coverage; context windows likewise use
+only covered cells); single state year 2025 vs possibly older sample years
+(cropland↔grassland rotations); `dist_marsh` is a static flooding-exposure
+proxy that phase-3 scenario flood maps will supersede.
 
 
 ## Planned sources (not yet fetched)
