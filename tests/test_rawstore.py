@@ -7,6 +7,7 @@ import geopandas as gpd
 import numpy as np
 import pytest
 import rasterio
+from conftest import write_tif
 from rasterio.transform import Affine
 from rasterio.windows import bounds as window_bounds
 from shapely.geometry import box
@@ -159,18 +160,8 @@ def _write_tif(path, bounds_wsen):
     res = 100.0
     transform = Affine(res, 0.0, w, 0.0, -res, n)
     width, height = int((e - w) / res), int((n - s) / res)
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        height=height,
-        width=width,
-        count=1,
-        dtype="uint8",
-        crs="EPSG:31370",
-        transform=transform,
-    ) as dst:
-        dst.write(np.zeros((height, width), dtype="uint8"), 1)
+    arr = np.zeros((height, width), dtype="uint8")
+    write_tif(path, arr, transform=transform, crs="EPSG:31370")
 
 
 def test_file_covers(tmp_path):

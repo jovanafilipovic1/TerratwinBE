@@ -4,6 +4,7 @@ import json
 
 import numpy as np
 import rasterio
+from conftest import write_tif
 from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
 
@@ -64,22 +65,14 @@ def _synthetic_raw_store(raw_dir, grid):
     req = sg.required_bounds_igh(grid)
     t = Affine(sg.RES_M, 0.0, req[0], 0.0, -sg.RES_M, req[3])
     win = window_outward(t, req)
-    profile = dict(
-        driver="GTiff",
-        height=int(win.height),
-        width=int(win.width),
-        count=1,
-        dtype="int16",
-        crs=sg.CRS_IGH,
-        transform=t @ Affine.translation(win.col_off, win.row_off),
-        nodata=sg.NODATA,
-    )
+    transform = t @ Affine.translation(win.col_off, win.row_off)
     for layer in sg.LAYERS:
         arr = np.full(
             (int(win.height), int(win.width)), _SYNTHETIC_RAW[layer.split("_", 1)[0]], dtype="int16"
         )
-        with rasterio.open(raw_dir / f"{layer}.tif", "w", **profile) as dst:
-            dst.write(arr, 1)
+        write_tif(
+            raw_dir / f"{layer}.tif", arr, transform=transform, crs=sg.CRS_IGH, nodata=sg.NODATA
+        )
     (raw_dir / "_metadata.json").write_text(
         json.dumps({"layers": [{"name": layer, "valid_frac_inside": 1.0} for layer in sg.LAYERS]})
     )

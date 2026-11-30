@@ -1,7 +1,7 @@
 """Tests for bandstack.align: synthetic-raster warps with known answers."""
 
 import numpy as np
-import rasterio
+from conftest import write_tif
 from rasterio.crs import CRS
 from rasterio.transform import Affine
 from rasterio.warp import transform_bounds
@@ -17,26 +17,10 @@ def _grid() -> GridSpec:
     return GridSpec(L72, Affine(200.0, 0, 0.0, 0, -200.0, 4000.0), 20, 20)
 
 
-def _write_tif(path, arr, transform, crs, nodata=None):
-    with rasterio.open(
-        path,
-        "w",
-        driver="GTiff",
-        height=arr.shape[0],
-        width=arr.shape[1],
-        count=1,
-        dtype=arr.dtype,
-        crs=crs,
-        transform=transform,
-        nodata=nodata,
-    ) as dst:
-        dst.write(arr, 1)
-
-
 def _ramp_source(path):
     """40×40 int16 source at 100 m over the same extent; value = column index."""
     arr = np.tile(np.arange(40, dtype="int16"), (40, 1))
-    _write_tif(path, arr, Affine(100.0, 0, 0.0, 0, -100.0, 4000.0), L72)
+    write_tif(path, arr, transform=Affine(100.0, 0, 0.0, 0, -100.0, 4000.0), crs=L72)
     return arr
 
 
@@ -76,7 +60,7 @@ def test_source_nodata_propagates_as_nan(tmp_path):
     src = tmp_path / "hole.tif"
     arr = np.ones((40, 40), dtype="int16")
     arr[:, 10:16] = -32768  # 600 m-wide block of nodata
-    _write_tif(src, arr, Affine(100.0, 0, 0.0, 0, -100.0, 4000.0), L72, nodata=-32768)
+    write_tif(src, arr, transform=Affine(100.0, 0, 0.0, 0, -100.0, 4000.0), crs=L72, nodata=-32768)
     mask = np.ones((20, 20), dtype=bool)
     out = warp_band(src, _grid(), mask=mask)
     # Target cols whose 2x2 kernel lies fully inside source cols 10..15 -> NaN.
@@ -108,7 +92,8 @@ def test_cross_crs_warp_of_constant(tmp_path):
     width = int(np.ceil((e - w) / res)) + 2
     height = int(np.ceil((n - s) / res)) + 2
     transform = Affine(res, 0.0, w, 0.0, -res, n)
-    _write_tif(src, np.full((height, width), 7.0, dtype="float32"), transform, CRS.from_epsg(4326))
+    arr = np.full((height, width), 7.0, dtype="float32")
+    write_tif(src, arr, transform=transform, crs=CRS.from_epsg(4326))
     mask = np.ones((20, 20), dtype=bool)
     out = warp_band(src, _grid(), mask=mask)
     assert np.isfinite(out).all()

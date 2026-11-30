@@ -15,7 +15,7 @@ integer aggregation (20:1) — fractions as subcell counts renormalized over
 classified area, distances as block means of the 10 m distance transform,
 context bands as boxcar means of the fractions.
 
-Raw store bounding policy: the ADR-0005 window is the target-grid extent
+Raw store bounding policy: the fetch window is the target-grid extent
 padded 500 m and clamped to what the source publishes — VPO trimmed the
 2025 raster to the Flemish Region bbox, which publishes *less* than the
 padded window on the west, east and south. The clamped window therefore
@@ -169,7 +169,7 @@ def required_bounds(
     pad_m: float = PAD_M,
     published_bounds: tuple[float, float, float, float] = PUBLISHED_BOUNDS,
 ) -> tuple[float, float, float, float]:
-    """The ADR-0005 fetch window for Linda: the target-grid extent padded
+    """The fetch window for Linda: the target-grid extent padded
     ``pad_m``, clamped to what the source publishes (Linda 2025 publishes
     less than the padded window, and a fetch must not treat the unpublished
     margin as a coverage error)."""
@@ -212,7 +212,7 @@ def live_legend(attempts: int = 3, delay_s: float = 10.0) -> dict[int, tuple[str
 def verify_legend() -> None:
     """Fail loudly unless the transcribed legend matches the publisher's
     live style: the class codes are the raw values, so a drifted legend
-    would silently mislabel every downstream product."""
+    would otherwise silently mislabel every downstream product."""
     live = live_legend()
     if live != CLASSES:
         raise RuntimeError(

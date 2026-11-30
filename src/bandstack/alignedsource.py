@@ -8,7 +8,8 @@ whatever route the Source takes (one warp per layer for continuous
 sources, the exact integer fold for categorical ones); ``checks(path,
 stats)`` — the Source-specific verification checks; and ``record`` — the
 prose embedded verbatim in the Aligned Source Provenance Record. This
-module owns the process around them (the artifact contract of ADR-0006):
+module owns the process around them (the Aligned Source artifact
+contract):
 
 - the artifact: one multiband float32 GeoTIFF, band descriptions = band
   names, NaN nodata, Study Area mask applied at align, deflate;
@@ -16,7 +17,7 @@ module owns the process around them (the artifact contract of ADR-0006):
   cells inside the mask records null min/max instead of crashing;
 - the module-owned checks: the grid fingerprint (CRS/transform/shape/
   band names) and band validity — every band must have valid cells
-  inside the Study Area, because one empty band would zero ADR-0001's
+  inside the Study Area, because one empty band would zero the
   all-finite modelling domain;
 - the Record skeleton (created_at, grid, bands, verification) with the
   Source's prose merged verbatim, overwritten per run.
@@ -121,7 +122,7 @@ def fingerprint_check(path: Path, grid: GridSpec, band_names: Sequence[str]) -> 
 
 def band_validity_check(stats: Sequence[dict]) -> dict:
     """Every band must have valid cells inside the Study Area: one empty
-    band would zero ADR-0001's all-finite modelling domain."""
+    band would zero the all-finite modelling domain."""
     empty = [s["layer"] for s in stats if s["valid_inside"] == 0]
     return {
         "name": "band validity",

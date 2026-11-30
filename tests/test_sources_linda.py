@@ -6,6 +6,7 @@ import math
 import numpy as np
 import pytest
 import rasterio
+from conftest import write_tif
 from rasterio.transform import Affine
 from rasterio.warp import transform
 
@@ -100,18 +101,8 @@ def _synthetic_published_raster(path, bounds, values):
     width, height = int((e - w) / 10), int((n - s) / 10)
     rng = np.random.default_rng(1)
     arr = rng.choice(values, size=(height, width)).astype("int32")
-    profile = dict(
-        driver="GTiff",
-        height=height,
-        width=width,
-        count=1,
-        dtype="int32",
-        crs=linda.LAMBERT72,
-        transform=Affine(10.0, 0.0, w, 0.0, -10.0, n),
-        nodata=linda.NODATA,
-    )
-    with rasterio.open(path, "w", **profile) as dst:
-        dst.write(arr, 1)
+    transform = Affine(10.0, 0.0, w, 0.0, -10.0, n)
+    write_tif(path, arr, transform=transform, crs=linda.LAMBERT72, nodata=linda.NODATA)
     return arr
 
 
@@ -218,18 +209,13 @@ def _synth_target_master(f: int = 4, cols: int = 15, rows: int = 10):
 def _write_raw(path, arr, *, origin=_SYNTH_ORIGIN):
     """A Linda-shaped raw raster from a (H, W) class-code array (NODATA
     allowed) on the 10 m lattice at ``origin``."""
-    profile = dict(
-        driver="GTiff",
-        height=arr.shape[0],
-        width=arr.shape[1],
-        count=1,
-        dtype="int32",
-        crs=linda.LAMBERT72,
+    write_tif(
+        path,
+        arr.astype("int32"),
         transform=Affine(10.0, 0.0, origin[0], 0.0, -10.0, origin[1]),
+        crs=linda.LAMBERT72,
         nodata=linda.NODATA,
     )
-    with rasterio.open(path, "w", **profile) as dst:
-        dst.write(arr.astype("int32"), 1)
 
 
 def _pattern_codes():
